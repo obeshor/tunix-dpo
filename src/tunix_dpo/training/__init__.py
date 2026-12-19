@@ -1,4 +1,4 @@
-"""Training package — DPO fine-tuning on TPU via JAX / Flax."""
+"""Training package — DPO fine-tuning on TPU via PyTorch/XLA and pure JAX loss helpers."""
 
 from tunix_dpo.training.config import (
     Config,

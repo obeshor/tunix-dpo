@@ -7,21 +7,25 @@ import pytest
 jax = pytest.importorskip("jax")
 jnp = pytest.importorskip("jax.numpy")
 
-from tunix_dpo.training.losses import dpo_loss, log_probs_from_logits, sft_loss
+from tunix_dpo.training.losses import (  # noqa: E402
+    dpo_loss,
+    log_probs_from_logits,
+    sft_loss,
+)
 
 
-def _fake_logits(B: int = 2, T: int = 8, V: int = 16, seed: int = 0):
+def _fake_logits(batch: int = 2, seq_len: int = 8, vocab: int = 16, seed: int = 0):
     key = jax.random.PRNGKey(seed)
-    return jax.random.normal(key, (B, T, V))
+    return jax.random.normal(key, (batch, seq_len, vocab))
 
 
-def _fake_labels(B: int = 2, T: int = 8, V: int = 16, seed: int = 0):
+def _fake_labels(batch: int = 2, seq_len: int = 8, vocab: int = 16, seed: int = 0):
     key = jax.random.PRNGKey(seed)
-    return jax.random.randint(key, (B, T), 0, V)
+    return jax.random.randint(key, (batch, seq_len), 0, vocab)
 
 
-def _ones_mask(B: int = 2, T: int = 8):
-    return jnp.ones((B, T), dtype=jnp.int32)
+def _ones_mask(batch: int = 2, seq_len: int = 8):
+    return jnp.ones((batch, seq_len), dtype=jnp.int32)
 
 
 class TestLogProbsFromLogits:
@@ -60,5 +64,5 @@ class TestDpoLoss:
 
 class TestSftLoss:
     def test_positive(self) -> None:
-        l = sft_loss(_fake_logits(), _fake_labels(), _ones_mask())
-        assert float(l) > 0
+        loss_val = sft_loss(_fake_logits(), _fake_labels(), _ones_mask())
+        assert float(loss_val) > 0

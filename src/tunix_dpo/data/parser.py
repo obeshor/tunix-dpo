@@ -55,6 +55,4 @@ def is_valid_pair(chosen: str, rejected: str) -> bool:
         return False
     if len(chosen.strip()) < MIN_RESPONSE_CHARS:
         return False
-    if len(rejected.strip()) < MIN_RESPONSE_CHARS:
-        return False
-    return True
+    return len(rejected.strip()) >= MIN_RESPONSE_CHARS

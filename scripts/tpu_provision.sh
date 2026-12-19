@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ─── TPU v5e-8 provisioning helper for the Tunix DPO project ────────────────
+# ─── TPU v5e-4 provisioning helper for the Tunix DPO project ────────────────
 # Provisions a TPU VM in us-west4-a using the gcloud CLI directly.
 # Most users should prefer the Terraform module in infra/terraform/ — this
 # script exists for quick interactive use.
@@ -61,22 +61,23 @@ gcloud compute tpus tpu-vm ssh "$TPU_NAME" \
     python3.11 -m venv ~/venv
     source ~/venv/bin/activate
     pip install --upgrade pip
-    pip install 'jax[tpu]' \
-      -f https://storage.googleapis.com/jax-releases/libtpu_releases.html
-    pip install flax optax orbax-checkpoint
-    pip install 'transformers>=4.50' datasets tokenizers
-    pip install pyyaml click pydantic numpy scipy tensorboard
-    echo 'TPU VM ready. JAX devices:'
-    python -c 'import jax; print(jax.devices())'
+    pip install 'torch>=2.4' 'torch_xla[tpu]>=2.4' \
+      -f https://storage.googleapis.com/libtpu-releases/index.html
+    pip install 'transformers>=4.50' datasets tokenizers huggingface-hub safetensors
+    pip install pyyaml click pydantic numpy scipy tqdm tensorboardX
+    echo 'TPU VM ready. XLA world size:'
+    python -c 'import torch_xla.runtime as xr; print(xr.world_size(), \"TPU devices\")'
   "
 
 echo "════════════════════════════════════════════════════════════════════"
 echo "  Done. Next steps:"
-echo "    1. Clone tunix-dpo onto the VM and run:  pip install -e ."
-echo "    2. tunix-curate --output_dir ./data"
-echo "    3. tunix-train  --config configs/dpo_v5e.yaml \"
+echo "    1. Copy or clone tunix-dpo onto the VM and run:"
+echo "       source ~/venv/bin/activate && pip install -e '.[training]'"
+echo "    2. cp configs/dpo_v5e.yaml.example configs/dpo_v5e.yaml"
+echo "    3. tunix-curate --format dpo --output_dir ./data"
+echo "    4. tunix-train  --config configs/dpo_v5e.yaml \\"
 echo "                    infra.gcs_bucket=gs://$BUCKET_NAME"
-echo "    4. ⚠️  TEAR DOWN when done:"
-echo "       gcloud compute tpus tpu-vm delete $TPU_NAME \"
+echo "    5. ⚠️  TEAR DOWN when done:"
+echo "       gcloud compute tpus tpu-vm delete $TPU_NAME \\"
 echo "         --project=$PROJECT_ID --zone=$ZONE --quiet"
 echo "════════════════════════════════════════════════════════════════════"

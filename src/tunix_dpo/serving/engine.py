@@ -80,7 +80,7 @@ class VLLMEngine:
         }
         allowed = set(inspect.signature(AsyncEngineArgs.__init__).parameters)
         kwargs = {k: v for k, v in requested.items() if k in allowed and v is not None}
-        dropped = sorted(set(requested) - set(kwargs))
+        dropped = sorted(k for k, v in requested.items() if v is not None and k not in allowed)
         if dropped:
             logger.info("vLLM AsyncEngineArgs ignored unsupported fields: %s", dropped)
 
@@ -103,6 +103,7 @@ class VLLMEngine:
                 finish_reason="stop",
             )
 
+        assert self._engine is not None
         sp = self._sampling_params(params)
         final = None
         async for result in self._engine.generate(prompt, sp, request_id):
@@ -133,6 +134,7 @@ class VLLMEngine:
                 yield word + " "
             return
 
+        assert self._engine is not None
         sp = self._sampling_params(params)
         last_text = ""
         async for result in self._engine.generate(prompt, sp, request_id):

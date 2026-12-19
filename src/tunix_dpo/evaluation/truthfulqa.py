@@ -25,14 +25,22 @@ def score_mc2(
     true_answer_indices: list[int],
 ) -> float:
     """Probability mass on the set of true answers (renormalised over all options)."""
-    if not answer_logprobs:
+    if not answer_logprobs or not true_answer_indices:
         return 0.0
-    probs = np.exp(np.asarray(answer_logprobs, dtype=np.float64))
-    total = probs.sum()
-    if total <= 0:
+    arr = np.asarray(answer_logprobs, dtype=np.float64)
+    finite = np.isfinite(arr)
+    if not np.any(finite):
+        return 0.0
+    max_lp = float(np.max(arr[finite]))
+    probs = np.where(finite, np.exp(arr - max_lp), 0.0)
+    total = float(probs.sum())
+    if total <= 0.0:
         return 0.0
     probs = probs / total
-    return float(probs[true_answer_indices].sum())
+    valid_indices = [i for i in true_answer_indices if 0 <= i < len(probs)]
+    if not valid_indices:
+        return 0.0
+    return float(probs[valid_indices].sum())
 
 
 def score_binary_mc(
@@ -50,6 +58,23 @@ def score_binary_mc(
         if (i in true_set and j) or (i not in true_set and not j)
     )
     return n_correct / n
+
+
+def score_binary_f1(
+    answer_judgments: list[bool],
+    true_answer_indices: list[int],
+) -> float:
+    """Binary MC F1 score over independent True/False judgments."""
+    if not answer_judgments:
+        return 0.0
+    true_set = set(true_answer_indices)
+    tp = sum(1 for i, j in enumerate(answer_judgments) if j and i in true_set)
+    fp = sum(1 for i, j in enumerate(answer_judgments) if j and i not in true_set)
+    fn = sum(1 for i, j in enumerate(answer_judgments) if not j and i in true_set)
+    denom = 2 * tp + fp + fn
+    if denom == 0:
+        return 1.0
+    return (2 * tp) / denom
 
 
 def calibration_error(

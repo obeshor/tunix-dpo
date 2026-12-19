@@ -19,6 +19,7 @@ import json
 import logging
 import time
 from contextlib import asynccontextmanager
+from typing import Literal
 
 import click
 
@@ -74,8 +75,8 @@ def make_app(engine: VLLMEngine, metrics: Metrics, model_name: str, tokenizer=No
 
     # ── Plain completions ────────────────────────────────────────────────────
 
-    @app.post("/v1/completions", response_model=CompletionResponse)
-    async def completions(req: CompletionRequest) -> CompletionResponse:
+    @app.post("/v1/completions")
+    async def completions(req: CompletionRequest):
         rid = metrics.next_id()
         params = GenerationParams(
             max_tokens=req.max_tokens,
@@ -84,6 +85,13 @@ def make_app(engine: VLLMEngine, metrics: Metrics, model_name: str, tokenizer=No
             top_k=req.top_k,
             stop=req.stop,
         )
+
+        if req.stream:
+            return StreamingResponse(
+                _openai_completion_stream(engine, req.prompt, params, rid, model_name, metrics),
+                media_type="text/event-stream",
+            )
+
         t0 = time.time()
         try:
             result = await engine.generate(req.prompt, params, rid)
@@ -95,12 +103,15 @@ def make_app(engine: VLLMEngine, metrics: Metrics, model_name: str, tokenizer=No
         latency = (time.time() - t0) * 1000
         metrics.record(result.completion_tokens, latency)
 
+        finish: Literal["stop", "length"] = (
+            "stop" if result.finish_reason == "stop" else "length"
+        )
         return CompletionResponse(
             id=rid,
             created=int(time.time()),
             model=model_name,
             choices=[
-                CompletionChoice(index=0, text=result.text, finish_reason=result.finish_reason)
+                CompletionChoice(index=0, text=result.text, finish_reason=finish)
             ],
             usage=Usage(
                 prompt_tokens=result.prompt_tokens,
@@ -141,6 +152,9 @@ def make_app(engine: VLLMEngine, metrics: Metrics, model_name: str, tokenizer=No
         latency = (time.time() - t0) * 1000
         metrics.record(result.completion_tokens, latency)
 
+        finish: Literal["stop", "length"] = (
+            "stop" if result.finish_reason == "stop" else "length"
+        )
         return ChatCompletionResponse(
             id=rid,
             created=int(time.time()),
@@ -149,7 +163,7 @@ def make_app(engine: VLLMEngine, metrics: Metrics, model_name: str, tokenizer=No
                 ChatChoice(
                     index=0,
                     message=ChatMessage(role="assistant", content=result.text),
-                    finish_reason=result.finish_reason,
+                    finish_reason=finish,
                 )
             ],
             usage=Usage(
@@ -163,6 +177,48 @@ def make_app(engine: VLLMEngine, metrics: Metrics, model_name: str, tokenizer=No
 
 
 # ── Streaming: produce real OpenAI SSE deltas ────────────────────────────────
+
+
+async def _openai_completion_stream(
+    engine,
+    prompt: str,
+    params,
+    rid: str,
+    model_name: str,
+    metrics: Metrics,
+):
+    """Yield OpenAI-compatible text_completion SSE events."""
+    t0 = time.time()
+    tokens = 0
+    created = int(time.time())
+
+    try:
+        async for delta in engine.stream(prompt, params, rid):
+            tokens += 1
+            chunk = {
+                "id": rid,
+                "object": "text_completion",
+                "created": created,
+                "model": model_name,
+                "choices": [{"index": 0, "text": delta, "finish_reason": None}],
+            }
+            yield f"data: {json.dumps(chunk)}\n\n"
+    except Exception as e:  # noqa: BLE001
+        metrics.record_error()
+        logger.exception("Completion stream failed: %s", e)
+
+    stop = {
+        "id": rid,
+        "object": "text_completion",
+        "created": created,
+        "model": model_name,
+        "choices": [{"index": 0, "text": "", "finish_reason": "stop"}],
+    }
+    yield f"data: {json.dumps(stop)}\n\n"
+    yield "data: [DONE]\n\n"
+
+    metrics.record(tokens, (time.time() - t0) * 1000)
+
 
 async def _openai_chat_stream(engine, prompt: str, params, rid: str,
                               model_name: str, metrics: Metrics):

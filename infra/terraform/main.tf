@@ -1,5 +1,5 @@
 # ─── Tunix DPO :: GCP Infrastructure ────────────────────────────────────────
-# Creates the TPU v5e-8 VM, GCS bucket, service account, and IAM bindings.
+# Creates the TPU v5e-4 VM, GCS bucket, service account, and IAM bindings.
 #
 # Usage:
 #   1. cd infra/terraform

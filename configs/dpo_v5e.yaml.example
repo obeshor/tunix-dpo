@@ -1,5 +1,7 @@
-# ─── Tunix DPO config for TPU v5e-8 (us-west4-a) ────────────────────────────
-# Override any field via CLI:  tunix-train --config configs/dpo_v5e.yaml training.beta=0.05
+# ─── Tunix DPO config for TPU v5e-4 (us-west4-a) ────────────────────────────
+# Copy to configs/dpo_v5e.yaml and override any field via CLI:
+#   cp configs/dpo_v5e.yaml.example configs/dpo_v5e.yaml
+#   tunix-train --config configs/dpo_v5e.yaml training.beta=0.05
 
 model:
   model_name:    google/gemma-3-1b-it      # text-only, instruction-tuned, 32K context

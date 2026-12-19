@@ -16,8 +16,8 @@ from __future__ import annotations
 
 from tunix_dpo.training.config import TrainingConfig
 
-
 # ── JAX / Optax variant ───────────────────────────────────────────────────────
+
 
 def make_lr_schedule(cfg: TrainingConfig, total_steps: int):
     """Optax cosine schedule with linear warmup."""
@@ -26,16 +26,19 @@ def make_lr_schedule(cfg: TrainingConfig, total_steps: int):
     if cfg.lr_schedule == "constant":
         return optax.constant_schedule(cfg.learning_rate)
 
-    warmup = optax.linear_schedule(
-        init_value=0.0,
-        end_value=cfg.learning_rate,
-        transition_steps=cfg.warmup_steps,
-    )
-    cosine_steps = max(1, total_steps - cfg.warmup_steps)
+    cosine_steps = max(1, total_steps - max(0, cfg.warmup_steps))
     cosine = optax.cosine_decay_schedule(
         init_value=cfg.learning_rate,
         decay_steps=cosine_steps,
         alpha=0.1,
+    )
+    if cfg.warmup_steps <= 0:
+        return cosine
+
+    warmup = optax.linear_schedule(
+        init_value=0.0,
+        end_value=cfg.learning_rate,
+        transition_steps=cfg.warmup_steps,
     )
     return optax.join_schedules([warmup, cosine], boundaries=[cfg.warmup_steps])
 
@@ -57,6 +60,7 @@ def make_optimizer(cfg: TrainingConfig, total_steps: int):
 
 # ── PyTorch variant ───────────────────────────────────────────────────────────
 
+
 def make_optimizer_torch(model, cfg: TrainingConfig, total_steps: int):
     """PyTorch AdamW + LambdaLR (warmup → cosine). Returns (optimizer, scheduler).
 
@@ -65,7 +69,6 @@ def make_optimizer_torch(model, cfg: TrainingConfig, total_steps: int):
     """
     import math
 
-    import torch
     from torch.optim import AdamW
     from torch.optim.lr_scheduler import LambdaLR
 
@@ -81,12 +84,12 @@ def make_optimizer_torch(model, cfg: TrainingConfig, total_steps: int):
         scheduler = LambdaLR(optimizer, lr_lambda=lambda _step: 1.0)
         return optimizer, scheduler
 
-    warmup_steps = max(1, cfg.warmup_steps)
+    warmup_steps = max(0, cfg.warmup_steps)
     cosine_steps = max(1, total_steps - warmup_steps)
     min_lr_ratio = 0.1  # mirrors optax's alpha=0.1
 
     def lr_lambda(step: int) -> float:
-        if step < warmup_steps:
+        if warmup_steps > 0 and step < warmup_steps:
             return step / warmup_steps
         progress = (step - warmup_steps) / cosine_steps
         progress = min(max(progress, 0.0), 1.0)

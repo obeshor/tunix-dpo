@@ -36,5 +36,5 @@ def test_write_jsonl_roundtrip(tmp_path):
     path = tmp_path / "out.jsonl"
     write_jsonl(records, path)
     with open(path) as f:
-        loaded = [json.loads(l) for l in f]
+        loaded = [json.loads(line) for line in f]
     assert loaded == records

@@ -92,21 +92,43 @@ def _log_probs_from_logits_torch(logits, labels, mask):
     first label/mask position.
     """
     import torch
-    import torch.nn.functional as F
+    from torch.nn import functional
 
     shifted_logits = logits[:, :-1, :]
     shifted_labels = labels[:, 1:]
     shifted_mask = mask[:, 1:].to(shifted_logits.dtype)
 
-    log_probs = F.log_softmax(shifted_logits, dim=-1)
+    log_probs = functional.log_softmax(shifted_logits, dim=-1)
     selected = torch.gather(log_probs, dim=-1, index=shifted_labels.unsqueeze(-1)).squeeze(-1)
     return (selected * shifted_mask).sum(dim=-1)
 
 
-def _dpo_step(model, ref_model, batch, beta: float):
-    """One forward+backward DPO step in torch. Returns (loss, metrics_dict)."""
+def _sft_loss_torch(logits, labels, mask):
+    """Standard next-token cross-entropy loss over response tokens in torch."""
     import torch
-    import torch.nn.functional as F
+    from torch.nn import functional
+
+    shifted_logits = logits[:, :-1, :]
+    shifted_labels = labels[:, 1:]
+    shifted_mask = mask[:, 1:].to(shifted_logits.dtype)
+
+    log_probs = functional.log_softmax(shifted_logits, dim=-1)
+    selected = torch.gather(log_probs, dim=-1, index=shifted_labels.unsqueeze(-1)).squeeze(-1)
+    n_tokens = shifted_mask.sum() + 1e-8
+    return -(selected * shifted_mask).sum() / n_tokens
+
+
+def _dpo_step(
+    model,
+    ref_model,
+    batch,
+    beta: float,
+    sft_loss_weight: float = 0.0,
+    log_sft_loss: bool = True,
+):
+    """One forward DPO step in torch. Returns (loss, metrics_dict)."""
+    import torch
+    from torch.nn import functional
 
     chosen_ids = batch["chosen_ids"]
     rejected_ids = batch["rejected_ids"]
@@ -131,14 +153,23 @@ def _dpo_step(model, ref_model, batch, beta: float):
     rejected_logratio = pol_rejected - ref_rejected
 
     logits = beta * (chosen_logratio - rejected_logratio)
-    loss = -F.logsigmoid(logits).mean()
+    dpo_loss_val = -functional.logsigmoid(logits).mean()
+    loss = dpo_loss_val
 
     metrics = {
+        "dpo_loss": dpo_loss_val.detach(),
         "reward_margin": (chosen_logratio - rejected_logratio).mean().detach(),
         "reward_acc": (chosen_logratio > rejected_logratio).float().mean().detach(),
         "policy_chosen_logp": pol_chosen.mean().detach(),
         "policy_rejected_logp": pol_rejected.mean().detach(),
     }
+
+    if sft_loss_weight > 0.0 or log_sft_loss:
+        sft_val = _sft_loss_torch(pol_chosen_logits, chosen_ids, chosen_mask)
+        metrics["sft_loss"] = sft_val.detach()
+        if sft_loss_weight > 0.0:
+            loss = loss + sft_loss_weight * sft_val
+
     return loss, metrics
 
 
@@ -182,11 +213,12 @@ def run_training(cfg: Config) -> None:
     if not train_path.exists():
         raise FileNotFoundError(
             f"Training data not found at {train_path}. "
-            f"Did you run `tunix-curate --output_dir {cfg.data.data_dir}` first?"
+            f"Did you run `tunix-curate --output_dir {Path(cfg.data.data_dir).parent}` first?"
         )
 
     train_ds = HHRLHFDataset(train_path, tokenizer, cfg.model.max_seq_len)
     global_bs = cfg.training.per_device_batch_size * n_devices
+    accum_steps = max(1, cfg.training.gradient_accumulation_steps)
 
     if len(train_ds) == 0:
         raise RuntimeError(
@@ -202,10 +234,12 @@ def run_training(cfg: Config) -> None:
 
     loader = DataLoader(train_ds, batch_size=global_bs, seed=cfg.infra.seed)
 
-    total_steps = len(loader) * cfg.training.num_epochs
+    steps_per_epoch = max(1, len(loader) // accum_steps)
+    total_steps = steps_per_epoch * cfg.training.num_epochs
     logger.info(
-        "Dataset: %d examples, %d batches/epoch, %d total steps (global_batch=%d)",
-        len(train_ds), len(loader), total_steps, global_bs,
+        "Dataset: %d examples, %d batches/epoch, %d total optimizer steps "
+        "(global_batch=%d, grad_accum=%d)",
+        len(train_ds), len(loader), total_steps, global_bs, accum_steps,
     )
     optimizer, scheduler = make_optimizer_torch(model, cfg.training, total_steps)
 
@@ -214,10 +248,13 @@ def run_training(cfg: Config) -> None:
     log.log(0, {"event": "start", "total_steps": total_steps, "global_batch": global_bs})
 
     step = 0
+    micro_step = 0
+    optimizer.zero_grad(set_to_none=True)
+
     for epoch in range(cfg.training.num_epochs):
         logger.info("── Epoch %d/%d ──", epoch + 1, cfg.training.num_epochs)
         for batch_np in loader:
-            if step == 0:
+            if step == 0 and micro_step == 0:
                 logger.info("First batch loaded; starting forward pass. "
                             "On TPU the first step compiles XLA — expect "
                             "2–5 min of silence before the first log line.")
@@ -232,12 +269,25 @@ def run_training(cfg: Config) -> None:
                 else:
                     batch[k] = torch.as_tensor(v, device=device)
 
-            optimizer.zero_grad(set_to_none=True)
-            loss, metrics = _dpo_step(model, ref_model, batch, beta=cfg.training.beta)
-            loss.backward()
+            loss, metrics = _dpo_step(
+                model,
+                ref_model,
+                batch,
+                beta=cfg.training.beta,
+                sft_loss_weight=cfg.training.sft_loss_weight,
+                log_sft_loss=cfg.training.log_sft_loss,
+            )
+            (loss / accum_steps).backward()
+            micro_step += 1
+
+            if micro_step % accum_steps != 0:
+                _xla_mark_step()
+                continue
+
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.training.max_grad_norm)
             optimizer.step()
             scheduler.step()
+            optimizer.zero_grad(set_to_none=True)
             _xla_mark_step()
 
             if step == 0:
@@ -248,7 +298,7 @@ def run_training(cfg: Config) -> None:
                 )
 
             if step % cfg.infra.log_every_steps == 0:
-                row = {"dpo_loss": float(loss.detach().cpu())}
+                row = {"loss": float(loss.detach().cpu())}
                 row.update({k: float(v.cpu()) for k, v in metrics.items()})
                 row["lr"] = scheduler.get_last_lr()[0]
                 log.log(step, row)
@@ -264,28 +314,36 @@ def run_training(cfg: Config) -> None:
 
 
 def _save_checkpoint(model, tokenizer, cfg: Config, step: int, final: bool = False) -> None:
-    """Save HuggingFace-format checkpoint to GCS (or local path)."""
-    sub = "final" if final else f"step_{step}"
-    ckpt_path = f"{cfg.infra.gcs_bucket.rstrip('/')}/{cfg.infra.checkpoint_dir}/{sub}"
-    logger.info("Saving checkpoint → %s", ckpt_path)
+    """Save HuggingFace-format checkpoint locally and optionally sync to GCS.
 
-    # save_pretrained handles gs:// paths via huggingface_hub when available;
-    # fall back to local + manual upload if not.
-    try:
-        model.save_pretrained(ckpt_path, safe_serialization=True)
-        tokenizer.save_pretrained(ckpt_path)
-    except Exception as e:  # noqa: BLE001
-        logger.warning("Direct GCS save failed (%s); writing locally then uploading", e)
-        local = Path(f"./checkpoints/{sub}")
-        local.mkdir(parents=True, exist_ok=True)
-        model.save_pretrained(local, safe_serialization=True)
-        tokenizer.save_pretrained(local)
-        _gsutil_upload(local, ckpt_path)
+    Note: ``PreTrainedModel.save_pretrained`` does not natively upload to ``gs://``
+    URIs (passing ``gs://...`` creates a literal ``./gs:/...`` directory on POSIX
+    filesystems). Always save locally first, then upload via ``gsutil`` if a
+    valid GCS bucket is configured.
+    """
+    sub = "final" if final else f"step_{step}"
+    local_dir = Path(cfg.infra.checkpoint_dir) / sub
+    local_dir.mkdir(parents=True, exist_ok=True)
+    logger.info("Saving checkpoint locally → %s", local_dir)
+
+    model.save_pretrained(local_dir, safe_serialization=True)
+    tokenizer.save_pretrained(local_dir)
+
+    bucket = (cfg.infra.gcs_bucket or "").strip().rstrip("/")
+    if bucket.startswith("gs://") and "your-project" not in bucket:
+        gcs_parent = f"{bucket}/{cfg.infra.checkpoint_dir.strip('/')}/"
+        logger.info("Uploading checkpoint → %s%s", gcs_parent, sub)
+        _gsutil_upload(local_dir, gcs_parent)
 
 
 def _gsutil_upload(local: Path, gcs_path: str) -> None:
+    import shutil
     import subprocess
+
     if not gcs_path.startswith("gs://"):
+        return
+    if shutil.which("gsutil") is None:
+        logger.warning("gsutil not found on PATH; skipping GCS upload to %s", gcs_path)
         return
     subprocess.run(["gsutil", "-m", "cp", "-r", str(local), gcs_path], check=False)
 

@@ -11,6 +11,7 @@ that goes to TensorBoard also goes to JSONL.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import time
@@ -28,10 +29,14 @@ class TrajectoryLogger:
         self.log_dir.mkdir(parents=True, exist_ok=True)
 
         self.jsonl_path = self.log_dir / "metrics.jsonl"
-        self._jsonl = open(self.jsonl_path, "a", buffering=1)  # line-buffered
-
         self.tb = self._open_tensorboard()
         self.start_time = time.time()
+
+    def __enter__(self) -> TrajectoryLogger:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     def _open_tensorboard(self):
         """Try tensorboardX first (no torch dep), then torch.utils.tensorboard."""
@@ -56,17 +61,14 @@ class TrajectoryLogger:
                 row[k] = float(v)
             except (TypeError, ValueError):
                 row[k] = str(v)
-        self._jsonl.write(json.dumps(row) + "\n")
+        with open(self.jsonl_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
 
         if self.tb is not None:
             for k, v in metrics.items():
-                try:
+                with contextlib.suppress(TypeError, ValueError):
                     self.tb.add_scalar(k, float(v), step)
-                except (TypeError, ValueError):
-                    pass
 
     def close(self) -> None:
-        if self._jsonl:
-            self._jsonl.close()
         if self.tb is not None:
             self.tb.close()

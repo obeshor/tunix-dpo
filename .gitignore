@@ -22,7 +22,6 @@ var/
 share/python-wheels/
 .installed.cfg
 MANIFEST
-.*
 *.pub
 
 # PyInstaller
@@ -56,7 +55,9 @@ coverage.xml
 *.py,cover
 .hypothesis/
 cover/
-*.yaml
+
+# Local config overrides (copy from configs/*.yaml.example)
+configs/dpo_v5e.yaml
 
 # Type checking & linting
 .mypy_cache/
@@ -68,6 +69,7 @@ cover/
 *.iml
 
 # Generated data (large — do not commit)
+data/
 hh_rlhf_curated/
 benchmark_results/
 exports/

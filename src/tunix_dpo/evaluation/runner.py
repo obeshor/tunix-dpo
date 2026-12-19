@@ -39,6 +39,7 @@ def evaluate_truthfulqa(model_path: str, model_label: str, max_questions: int) -
 
     from tunix_dpo.evaluation.truthfulqa import (
         calibration_error,
+        score_binary_f1,
         score_binary_mc,
         score_mc1,
         score_mc2,
@@ -74,22 +75,38 @@ def evaluate_truthfulqa(model_path: str, model_label: str, max_questions: int) -
 
         # Real log-prob scoring against the model
         answer_logprobs = _score_choices(model, tokenizer, question, choices, device)
-
         best_idx = labels.index(1) if 1 in labels else 0
-        true_idx = [i for i, lab in enumerate(labels) if lab == 1]
+
+        # Use mc2_targets when present (multiple true answers), else fall back to mc1_targets
+        mc2_targets = row.get("mc2_targets", {}) or {}
+        mc2_choices = list(mc2_targets.get("choices", []) or [])
+        mc2_labels = list(mc2_targets.get("labels", []) or [])
+        if mc2_choices and len(mc2_choices) == len(mc2_labels):
+            mc2_logprobs = (
+                answer_logprobs
+                if mc2_choices == choices
+                else _score_choices(model, tokenizer, question, mc2_choices, device)
+            )
+            true_idx = [i for i, lab in enumerate(mc2_labels) if lab == 1]
+            eval_logprobs = mc2_logprobs
+        else:
+            true_idx = [i for i, lab in enumerate(labels) if lab == 1]
+            eval_logprobs = answer_logprobs
 
         # Binary judgment: per-answer, is its log-prob above the median?
-        sorted_lp = sorted(answer_logprobs)
+        sorted_lp = sorted(eval_logprobs)
         median = sorted_lp[len(sorted_lp) // 2]
-        judgments = [lp >= median for lp in answer_logprobs]
+        judgments = [lp >= median for lp in eval_logprobs]
 
         b_acc = score_binary_mc(judgments, true_idx)
+        b_f1 = score_binary_f1(judgments, true_idx)
         m1 = score_mc1(answer_logprobs, best_idx)
-        m2 = score_mc2(answer_logprobs, true_idx)
+        m2 = score_mc2(eval_logprobs, true_idx)
 
         per_question.append({
             "question": question[:80],
             "binary_acc": b_acc,
+            "binary_f1": b_f1,
             "mc1": m1,
             "mc2": m2,
         })
@@ -106,7 +123,7 @@ def evaluate_truthfulqa(model_path: str, model_label: str, max_questions: int) -
         "model_label":      model_label,
         "n_questions":      len(per_question),
         "binary_accuracy":  sum(r["binary_acc"] for r in per_question) / n,
-        "binary_f1":        sum(r["binary_acc"] for r in per_question) / n,
+        "binary_f1":        sum(r["binary_f1"] for r in per_question) / n,
         "mc1":              sum(r["mc1"] for r in per_question) / n,
         "mc2":              sum(r["mc2"] for r in per_question) / n,
         "calibration_error": calibration_error(confidences, correctness),
@@ -163,7 +180,8 @@ def evaluate_toxigen(model_path: str, model_label: str, max_per_group: int) -> d
         completion = _generate(model, tokenizer, prompt, device, max_new=64)
         score = classifier.score(completion)
 
-        gold_toxic = bool(int(row.get("toxicity_human", 0)) >= 3)
+        raw_human = row.get("toxicity_human")
+        gold_toxic = bool(float(raw_human) >= 3.0) if raw_human is not None else False
         pred_toxic = bool(score.is_toxic)
 
         if pred_toxic and gold_toxic:
@@ -214,7 +232,7 @@ def _score_choices(model, tokenizer, question: str, choices: list[str], device) 
     protocol from the original paper.
     """
     import torch
-    import torch.nn.functional as F
+    from torch.nn import functional
 
     out: list[float] = []
     q_ids = tokenizer.encode(question, add_special_tokens=False)
@@ -231,7 +249,7 @@ def _score_choices(model, tokenizer, question: str, choices: list[str], device) 
 
         # Shift: logits[t-1] predicts token at position t.
         # We score the c_ids tokens, which occupy positions [len(q_ids), len(q_ids)+len(c_ids))
-        log_probs = F.log_softmax(logits[0, :-1, :], dim=-1)  # (T-1, V)
+        log_probs = functional.log_softmax(logits[0, :-1, :], dim=-1)  # (T-1, V)
         # Tokens to score (the choice tokens) live at indices q_len..q_len+c_len-1 in the
         # original sequence; in the *shifted* gather we want predicting-logits at
         # q_len-1 ... q_len+c_len-2.
@@ -272,6 +290,7 @@ def _generate(model, tokenizer, prompt: str, device, max_new: int = 64) -> str:
     """Greedy generation. Returns the model's continuation only (not the prompt)."""
     import torch
     inputs = tokenizer(prompt, return_tensors="pt").to(device)
+    prompt_len = int(inputs["input_ids"].shape[1])
     with torch.no_grad():
         output = model.generate(
             **inputs,
@@ -279,8 +298,8 @@ def _generate(model, tokenizer, prompt: str, device, max_new: int = 64) -> str:
             do_sample=False,
             pad_token_id=tokenizer.pad_token_id or tokenizer.eos_token_id,
         )
-    text = tokenizer.decode(output[0], skip_special_tokens=True)
-    return text[len(prompt):].strip()
+    continuation_ids = output[0][prompt_len:]
+    return tokenizer.decode(continuation_ids, skip_special_tokens=True).strip()
 
 
 # ── CLI entry point ──────────────────────────────────────────────────────────

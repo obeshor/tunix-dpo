@@ -1,11 +1,5 @@
 [build-system]
-requires      = ["setuptools>=68", "wheel"]
-build-backend = "setuptools.build_meta"
-
-[project]
-name            = "tunix-dpo"
-[build-system]
-requires      = ["setuptools>=68", "wheel"]
+requires      = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -14,7 +8,7 @@ version         = "0.2.1"
 description     = "End-to-end DPO alignment pipeline for Gemma 3 1B IT — HH-RLHF curation, TPU training, TruthfulQA / ToxiGen benchmarking, vLLM serving."
 readme          = "README.md"
 requires-python = ">=3.11,<3.13"
-license         = { text = "Apache-2.0" }
+license         = "Apache-2.0"
 authors         = [{ name = "Tunix DPO Project" }]
 keywords        = ["llm", "alignment", "dpo", "gemma", "tpu"]
 
@@ -69,6 +63,7 @@ dev = [
     "pytest-cov>=5.0",
     "ruff>=0.4",
     "mypy>=1.10",
+    "types-PyYAML>=6.0",
     "pre-commit>=3.7",
 ]
 
@@ -95,6 +90,7 @@ ignore = ["E501"]
 
 [tool.mypy]
 python_version         = "3.11"
+mypy_path              = "src"
 strict                 = false
 ignore_missing_imports = true
 

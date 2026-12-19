@@ -66,10 +66,10 @@ def _looks_like_hf_dir(path: Path) -> bool:
         return False
     if not (path / "config.json").exists():
         return False
-    return any(
-        path.glob("*.safetensors") or
-        path.glob("*.bin") or
-        path.glob("model.safetensors.index.json")
+    return (
+        any(path.glob("*.safetensors"))
+        or any(path.glob("*.bin"))
+        or (path / "model.safetensors.index.json").exists()
     )
 
 
@@ -92,14 +92,24 @@ def _convert_orbax_to_safetensors(orbax_dir: Path, base_model: str, output_dir: 
     library — no hand-rolled regex table.
     """
     import orbax.checkpoint as ocp
-    from transformers import FlaxAutoModelForCausalLM
+    import transformers
+
+    flax_auto_cls = getattr(transformers, "FlaxAutoModelForCausalLM", None)
+    if flax_auto_cls is None:
+        raise RuntimeError(
+            f"Checkpoint at {orbax_dir} does not look like a HuggingFace checkpoint "
+            f"(missing config.json / *.safetensors), and FlaxAutoModelForCausalLM is "
+            f"unavailable in transformers {transformers.__version__} (removed in v5.0). "
+            f"tunix-train writes HuggingFace safetensors natively; for legacy Orbax "
+            f"checkpoints, use transformers>=4.50,<5.0."
+        )
 
     logger.info("Loading Orbax pytree…")
     checkpointer = ocp.PyTreeCheckpointer()
     flax_params = checkpointer.restore(str(orbax_dir))
 
     logger.info("Loading Flax model architecture for %s…", base_model)
-    flax_model = FlaxAutoModelForCausalLM.from_pretrained(base_model, _do_init=False)
+    flax_model = flax_auto_cls.from_pretrained(base_model, _do_init=False)
     flax_model.params = flax_params
 
     # save_pretrained writes safetensors AND handles Flax→PT conversion via

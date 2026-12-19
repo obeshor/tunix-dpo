@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-pytest.importorskip("pydantic")
+pydantic = pytest.importorskip("pydantic")
 
-from tunix_dpo.serving.schemas import (
+from pydantic import ValidationError  # noqa: E402
+
+from tunix_dpo.serving.schemas import (  # noqa: E402
     ChatCompletionRequest,
     ChatMessage,
     CompletionRequest,
@@ -20,8 +22,8 @@ class TestChatMessage:
         assert m.content == "hello"
 
     def test_invalid_role_rejected(self) -> None:
-        with pytest.raises(Exception):
-            ChatMessage(role="invalid", content="x")
+        with pytest.raises(ValidationError):
+            ChatMessage(role="invalid", content="x")  # type: ignore[arg-type]
 
 
 class TestChatCompletionRequest:
@@ -35,14 +37,14 @@ class TestChatCompletionRequest:
             messages=[ChatMessage(role="user", content="x")],
             temperature=1.5,
         )
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError):
             ChatCompletionRequest(
                 messages=[ChatMessage(role="user", content="x")],
                 temperature=2.5,
             )
 
     def test_max_tokens_validation(self) -> None:
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError):
             ChatCompletionRequest(
                 messages=[ChatMessage(role="user", content="x")],
                 max_tokens=0,

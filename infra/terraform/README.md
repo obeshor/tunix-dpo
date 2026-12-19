@@ -11,8 +11,8 @@ co-located in `us-west4`, and the supporting service account + IAM bindings.
 | 4 × `google_project_service` | API | Enable TPU, Storage, Compute, IAM |
 | `google_service_account.tpu_sa` | IAM | Identity for the TPU VM |
 | 2 × `google_project_iam_member` | IAM | objectAdmin + logWriter for the SA |
-| `google_storage_bucket.checkpoints` | Storage | Stores Orbax checkpoints |
-| `google_tpu_v2_vm.training` | TPU | The v5e-8 training VM |
+| `google_storage_bucket.checkpoints` | Storage | Stores HuggingFace safetensors checkpoints |
+| `google_tpu_v2_vm.training` | TPU | The v5e-4 (`v5litepod-4`) training VM |
 
 ## Quick start
 

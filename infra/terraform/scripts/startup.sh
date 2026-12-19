@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ─── TPU VM startup script ──────────────────────────────────────────────────
-# Runs on first boot. Installs Python 3.11, JAX with TPU support, and the
-# rest of the Tunix DPO training dependencies.
+# Runs on first boot. Installs Python 3.11, PyTorch + torch_xla for TPU v5e,
+# and the rest of the Tunix DPO training dependencies.
 # ────────────────────────────────────────────────────────────────────────────
 
 set -euxo pipefail
@@ -17,26 +17,24 @@ sudo apt-get install -y --no-install-recommends \
 sudo update-alternatives --install /usr/bin/python python /usr/bin/python3.11 1
 sudo update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.11 1
 
-# Set up a virtual environment for the training user
-sudo -u "$(logname)" bash <<'EOF'
+# Set up a virtual environment for the training user (fallback if logname fails at boot)
+TARGET_USER="$(logname 2>/dev/null || ls /home | head -n 1 || echo ubuntu)"
+sudo -u "$TARGET_USER" bash <<'EOF'
 set -e
 python3.11 -m venv ~/venv
 source ~/venv/bin/activate
 pip install --upgrade pip
 
-# JAX with TPU support
-pip install 'jax[tpu]' \
-  -f https://storage.googleapis.com/jax-releases/libtpu_releases.html
-
-# Flax + Optax + Orbax for training
-pip install flax optax orbax-checkpoint tensorboard
+# PyTorch + torch_xla with TPU support (used by tunix-train for Gemma 3 1B IT)
+pip install 'torch>=2.4' 'torch_xla[tpu]>=2.4' \
+  -f https://storage.googleapis.com/libtpu-releases/index.html
 
 # Transformers (>= 4.50 required for Gemma 3)
-pip install 'transformers>=4.50' datasets tokenizers huggingface-hub
+pip install 'transformers>=4.50' datasets tokenizers huggingface-hub safetensors
 
 # Project deps
-pip install pyyaml click pydantic numpy scipy tqdm
+pip install pyyaml click pydantic numpy scipy tqdm tensorboardX
 
-echo "Startup complete. JAX devices:"
-python -c 'import jax; print(jax.devices())'
+echo "Startup complete. TPU world size:"
+python -c 'import torch_xla.runtime as xr; print(xr.world_size(), "TPU devices")'
 EOF

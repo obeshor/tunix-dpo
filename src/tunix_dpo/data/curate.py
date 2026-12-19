@@ -42,6 +42,7 @@ def process_subset(
 
     dpo_records: list[dict[str, Any]] = []
     rm_records: list[dict[str, Any]] = []
+    n_kept = 0
     n_filtered_identical = 0
     n_filtered_short = 0
 
@@ -63,6 +64,7 @@ def process_subset(
                 n_filtered_short += 1
             continue
 
+        n_kept += 1
         meta = {"subset": subset, "split": split}
         if output_format in {"dpo", "both"}:
             dpo_records.append(format_dpo(prompt_c, chosen, rejected, meta))
@@ -72,7 +74,7 @@ def process_subset(
 
     logger.info(
         "subset=%s split=%s kept=%d filtered_identical=%d filtered_short=%d",
-        subset, split, len(dpo_records or rm_records),
+        subset, split, n_kept,
         n_filtered_identical, n_filtered_short,
     )
 
